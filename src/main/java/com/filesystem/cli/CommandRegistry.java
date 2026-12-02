@@ -22,10 +22,6 @@ public class CommandRegistry {
         register(new CatCommand());
         register(new WriteCommand());
         register(new RmCommand());
-        register(new TrashCommand());
-        register(new TrashListCommand());
-        register(new RestoreCommand());
-        register(new PurgeCommand());
         register(new CpCommand());
         register(new MvCommand());
         register(new TreeCommand());
@@ -33,14 +29,14 @@ public class CommandRegistry {
         register(new StatCommand());
         register(new DuCommand());
         register(new GrepCommand());
-        register(new ZipCommand());
-        register(new UnzipCommand());
         register(new UploadCommand());
         register(new DownloadCommand());
         register(new ModeCommand());
-        register(new HistoryCommand());
-        register(new AliasCommand());
-        register(new UnaliasCommand());
+        register(new LogCommand());
+        register(new VersionsCommand());
+        register(new RestoreCommand());
+        register(new TrashCommand());
+        register(new ConfigCommand());
         register(new ClearCommand());
         register(new ExitCommand());
     }

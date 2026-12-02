@@ -1,144 +1,168 @@
-# AFPFS - Advanced File Processing File System
+# AFPFS – Advanced File Processing File System (CLI + JDBC/MySQL)
 
-AFPFS is a file system manager written in pure Java 21 with no external dependencies. It has an interactive command-line shell and a Swing graphical file explorer, and works on two storage backends.
+AFPFS is a file system manager written in **Java 21**. It is a **terminal-only** application (no GUI)
+with a Unix-style command shell, two storage backends (virtual in-memory and the real file system),
+and a **MySQL database accessed through JDBC** that keeps an activity log, file versions, a recycle
+bin and remembered settings.
 
-![AFPFS Preview](https://i.postimg.cc/zGgNxPWf/Gemini-Generated-Image-x6ugqmx6ugqmx6ug.png)
-
+- Every command, with how it works, and the demo script: **[COMMANDS.md](COMMANDS.md)**
+- This file: overview, setup, architecture, configuration.
 
 ## Features
 
-- **Virtual Storage (VFS):** an in-memory file system with directories, files, permissions, sizes and timestamps. Nothing touches your computer, and data is lost on exit.
+- **Virtual Storage (VFS):** an in-memory file system with directories, files, permissions, sizes and
+  timestamps. Nothing touches your computer; the files are gone on exit.
 - **Local Storage:** manages the real files on your machine through `java.nio.file`.
-- **Trash:** `rm -t`, `trash`, `restore` and `purge` give every backend a recoverable trash instead of permanent deletion.
-- **Content search:** `grep` searches inside files and recursively through trees, with regex, case-insensitive, list and count modes.
-- **Archives:** `zip` and `unzip` create, list and extract `.zip` archives in either storage.
-- **History and aliases:** `history` with `!!` / `!<number>` / `!<text>` recall, plus `alias` / `unalias` shortcuts.
-- **CLI shell:** Unix-style commands.
-- **GUI explorer:** folder tree, file table, search, built-in text/code editor, drag and drop, and opening documents in the system's default app.
-- **Cross-platform:** runs on macOS, Linux and Windows.
+- **CLI shell:** 26 Unix-style commands (`ls`, `cd`, `mkdir`, `cp`, `mv`, `rm`, `find`, `grep`, `upload`, `download`, …).
+- **MySQL via JDBC** (works in both storage modes):
+  - **Activity log** – every command, import (upload), export (download) and error.
+  - **Versions** – the old content of a file each time it is overwritten (newest 10 per file) and `restore`.
+  - **Recycle bin** – deleted files/folders are kept in MySQL until you empty the trash.
+  - **Settings** – last mode and folder, show-hidden flag.
+- **Cross-platform:** the code is plain Java and runs on macOS, Linux and Windows. Scripts are provided
+  for macOS/Linux (`.sh`) and Windows (`.bat`). The project is demonstrated on macOS.
 
 ## Requirements
 
-Java JDK 21 or higher. On macOS: `brew install openjdk@21`.
+| Needed | Details |
+|---|---|
+| Java JDK 21+ | macOS: `brew install openjdk@21`. Check with `java -version` and `javac -version`. |
+| MySQL Server 8+ | Running locally (the same server you open in MySQL Workbench). |
+| MySQL Workbench | Optional, but used to look at the data (`database/demo-queries.sql`). |
+| MySQL Connector/J | The JDBC driver jar. `./get-driver.sh` downloads it to `lib/` (internet needed once). |
 
-## Build and Run
+No Maven or other tools are required (a `pom.xml` is included as an alternative build).
 
+## Quick start (macOS / Linux)
+
+```bash
+cd AFPFS-CLI
+chmod +x *.sh               # first time only
+# 1. start MySQL, 2. put your MySQL password into afpfs-db.properties
+./build.sh                  # compile into bin/ and download the MySQL driver into lib/
+./run.sh                    # start the shell (virtual file system)
 ```
-chmod +x *.sh      # first time only
-./build.sh         # compile into bin/
-./run.sh           # CLI shell (virtual file system)
-./run.sh --gui     # GUI explorer
-./run.sh --local   # use the real file system
-```
 
-Options can be combined, e.g. `./run.sh --gui --local`.
+Windows: `build.bat` then `run.bat` (download `mysql-connector-j-8.4.0.jar` into `lib\` by hand if it is not there).
+
+Maven alternative: `mvn package`, then `java -jar target/afpfs-1.0.0.jar` (the driver is bundled into that jar;
+run it from the folder that contains `afpfs-db.properties`).
+
+### Command-line options
 
 | Option | Description |
 |---|---|
-| `--cli`, `-c` | Interactive shell (default) |
-| `--gui`, `-g` | Swing GUI |
 | `--vfs` | Virtual file system (default) |
 | `--local` | Real file system |
 | `--exec`, `-e <cmd>` | Run one command and exit |
 | `--help`, `-h` | Show usage |
 
-Maven alternative: `mvn package`, then `java -jar target/afpfs-1.0.0.jar`.
+Without `--vfs`/`--local` an interactive session continues in the mode and folder of the previous session.
 
-## Shell Commands
+## Database setup (MySQL)
 
-Type `help` for the list, or `help <command>` for details.
+1. **Start the server** and make sure you can log in with MySQL Workbench.
+2. **Edit `afpfs-db.properties`** (the only place the connection is defined):
+   ```properties
+   db.url=jdbc:mysql://localhost:3306/afpfs?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+   db.user=root
+   db.password=your_mysql_password
+   ```
+3. **Run AFPFS.** On the first connection it creates the database `afpfs` and these tables:
+   `logs`, `versions`, `settings`, `trash`.
+   (Prefer to do it by hand? Run `database/schema.sql` in Workbench – the result is identical.)
 
-| Category | Commands |
+Settings can also be given as JVM properties, which win over the file:
+`-Dafpfs.db.url=… -Dafpfs.db.user=… -Dafpfs.db.password=…`, and `-Dafpfs.db.config=/other/file.properties`
+points to a different properties file.
+
+If the database cannot be reached (server stopped, wrong password, driver jar missing) AFPFS prints one
+warning with a hint and keeps working; only `log`, `versions`, `restore`, `trash` and `config` are unavailable.
+
+### Tables
+
+| Table | Purpose | Key columns |
+|---|---|---|
+| `logs` | activity log | `ts`, `mode`, `source`, `action`, `path`, `status` (OK/FAIL), `message` |
+| `versions` | old file contents | `mode`, `path`, `version_no`, `content` (LONGBLOB), `size`, `saved_at` |
+| `trash` | recycle bin | `batch_id`, `mode`, `original_path`, `is_dir`, `is_root`, `content` (LONGBLOB), `size`, `deleted_at` |
+| `settings` | key/value settings | `setting_key` (PK), `setting_value` |
+
+All tables use InnoDB and `utf8mb4`. Path columns use a binary collation so `Notes.txt` and `notes.txt`
+stay different files, as they are in AFPFS.
+
+Limits: files over 10 MB are not versioned; items over 50 MB (or more than 5000 entries) are deleted
+permanently instead of going to the trash. Because file contents are stored in the database, very large
+files also need a large enough `max_allowed_packet` on the MySQL server (the MySQL 8 default of 64 MB is enough).
+
+## Project structure
+
+```
+AFPFS-CLI/
+├── src/main/java/com/filesystem/
+│   ├── Main.java            entry point and option parsing
+│   ├── core/                FileSystem interface, node models (FSNode, FSFile, FSDirectory, FSNodeInfo), exception
+│   ├── vfs/                 VirtualFileSystem  - in-memory implementation
+│   ├── local/               LocalFileSystem    - real disk implementation (java.nio.file)
+│   ├── db/                  JDBC layer
+│   │   ├── DbConfig         where the connection settings come from
+│   │   ├── Database         the JDBC connection, schema creation, transactions
+│   │   ├── LogDao / VersionDao / TrashDao / SettingsDao   one DAO per table
+│   │   ├── TrackedFileSystem   decorator that adds versions, trash and logging to any FileSystem
+│   │   └── AuditContext, Format, LogEntry, VersionInfo    helpers and records
+│   └── cli/                 Shell, CommandRegistry, Command, CommandContext, commands/ (one class per command)
+├── database/
+│   ├── schema.sql           the 4 tables, for creating them by hand in Workbench (optional)
+│   └── demo-queries.sql     queries to show the stored data during a presentation
+├── afpfs-db.properties      MySQL connection settings
+├── build.sh / run.sh / get-driver.sh     macOS & Linux scripts
+├── build.bat / run.bat                    Windows scripts
+├── lib/                     MySQL JDBC driver jar (downloaded by get-driver.sh)
+├── pom.xml                  optional Maven build
+├── COMMANDS.md              all commands, how they work, demo script, JDBC talking points
+└── README.md                this file
+```
+
+## Architecture in short
+
+```
+            +-----------------+
+ keyboard → |   cli.Shell     |  parses the line, finds the Command, runs it, logs the result
+            +--------+--------+
+                     | uses the FileSystem interface
+            +--------v--------+        +----------------------+
+            | TrackedFileSystem| ----> | db.* DAOs  (JDBC)    | ---> MySQL: logs, versions, trash, settings
+            |   (decorator)   |        +----------------------+
+            +--------+--------+
+                     | delegates the real work
+          +----------+-----------+
+          v                      v
+  VirtualFileSystem        LocalFileSystem
+    (in memory)             (java.nio.file)
+```
+
+- The commands and the shell only know the `FileSystem` interface, so both storage modes work identically.
+- `TrackedFileSystem` wraps either implementation (decorator pattern) and adds the database features, so
+  `VirtualFileSystem` and `LocalFileSystem` contain no database code.
+- The `db` package only uses `java.sql`; the MySQL driver is found at run time from the URL, so the
+  code compiles without any extra library.
+
+## What changed from the previous version
+
+- **Removed the GUI**: the Swing file explorer (`gui` package), the `--gui`/`--cli` options, the GUI window
+  settings and the "GUI" log source are gone. The program is terminal only.
+- **MySQL only**: SQLite and PostgreSQL support was removed. The default connection is now MySQL
+  (`jdbc:mysql://localhost:3306/afpfs`), the driver is MySQL Connector/J, and the table definitions use MySQL types.
+- Everything else (package layout, classes, commands, behaviour) is unchanged.
+- Added `COMMANDS.md`, this README, `database/`, and Windows `.bat` scripts.
+
+## Troubleshooting
+
+| Problem | Solution |
 |---|---|
-| Navigate | `pwd`, `cd`, `ls`, `tree` |
-| Create | `mkdir`, `touch`, `write` |
-| Read | `cat`, `stat`, `du` |
-| Modify | `cp`, `mv`, `rm` |
-| Search | `find`, `grep` |
-| Trash | `trash`, `trashlist`, `restore`, `purge`, `rm -t` |
-| Archives | `zip`, `unzip` |
-| Transfer | `upload`, `download` |
-| History | `history`, `alias`, `unalias`, `!!`, `!<number>` |
-| Other | `mode`, `clear`, `exit` |
-
-### Trash
-
-Deletion is recoverable. `trash <path>` (or `rm -t`) moves items into the trash; in
-virtual storage that is a hidden `/.trash` directory, in local storage it is
-`~/.afpfs-trash`. The ledger survives `mode` switches, so an item trashed in VFS is
-still listed while you are in Local storage.
-
-```
-trash notes.txt              # -> Trashed: ... (id VFS#1)
-trashlist                    # table of ids, sizes and original paths
-restore VFS#1                # back to the original location
-restore VFS#1 --as new.txt   # restore under a different name
-restore VFS#1 --to /somewhere
-purge VFS#1                  # permanent
-purge -a                     # empty the trash
-```
-
-### Search
-
-`grep` matches inside a single file or, with `-r`, through a whole tree. Fixed
-strings are the default; `-E` enables regex. Binary files are skipped, not fatal.
-
-```
-grep -r -i error              # case-insensitive, everywhere under the cwd
-grep -r -E 'public\s+class' src
-grep -r -l TODO               # just the file names
-grep -r -c error              # per-file match counts
-grep -m 20 error log.txt      # stop after 20 matches
-```
-
-### Archives
-
-```
-zip backup.zip documents -r   # zip a directory tree
-zip notes.zip notes.txt       # zip a single file
-unzip backup.zip -l           # list contents
-unzip backup.zip -d /restore  # extract somewhere
-unzip backup.zip -d /restore -f   # overwrite existing files
-```
-
-Entries that would escape the extraction directory (`../`, absolute paths) are
-rejected.
-
-### History and aliases
-
-```
-history            # numbered list of recent commands
-!!                 # replay the previous command
-!5                 # replay command number 5
-!-2                # replay two commands back
-!grep              # replay the last command starting with 'grep'
-alias ll = ls -l   # define a shortcut
-ll src             # -> (alias) ls -l src
-unalias ll
-```
-
-Aliases expand only the first token and are bounded, so an alias can never loop.
-Recall lines record the resolved command, so chained recalls keep working.
-
-## Project Structure
-
-```
-src/main/java/com/filesystem/
-├── Main.java        entry point
-├── core/            FileSystem interface, node models, exceptions, trash ledger
-├── vfs/             in-memory file system
-├── local/           real file system
-├── cli/             shell, history, aliases, search engine, zip support, commands/
-└── gui/             Swing file explorer
-```
-
-## Hardened Operations
-
-Alongside the new features, several destructive paths were made safe:
-
-- `mv x x` is a no-op instead of deleting the file (virtual storage used to copy then delete).
-- `cp -r d d` and `mv d d/sub` are refused instead of recursing forever.
-- `mkdir -p` on an existing directory succeeds, matching POSIX.
-- `trash` and `restore` refuse to touch the root, the working directory, or anything already inside the trash.
-- Shell tokenizing keeps backslashes inside single quotes literal, so regex patterns like `'\s+'` survive.
-
+| `Is the MySQL server running?` | Start MySQL (macOS: System Settings → MySQL, or `brew services start mysql`) and check the port in `db.url`. |
+| `Wrong MySQL user or password` | Fix `db.user` / `db.password` in `afpfs-db.properties`; test the same login in Workbench. |
+| `The MySQL JDBC driver is missing` | `./get-driver.sh`, or download Connector/J (Platform Independent) from dev.mysql.com and copy the jar into `lib/`. |
+| `Permission denied: ./run.sh` | `chmod +x *.sh` |
+| `javac: command not found` | You have a JRE only. Install a JDK 21 (see Requirements). |
+| Stale classes after editing code | `./build.sh` again (or delete `bin/`; `run.sh` rebuilds when `bin/` is missing). |

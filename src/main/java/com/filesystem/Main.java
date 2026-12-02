@@ -2,25 +2,28 @@ package com.filesystem;
 
 import com.filesystem.cli.Shell;
 import com.filesystem.core.FileSystem;
-import com.filesystem.gui.FileManagerGUI;
+import com.filesystem.db.SettingsDao;
+import com.filesystem.db.TrackedFileSystem;
 import com.filesystem.local.LocalFileSystem;
 import com.filesystem.vfs.VirtualFileSystem;
 
-import java.awt.GraphicsEnvironment;
-
 public class Main {
     public static void main(String[] args) {
-        boolean guiMode = false;
         boolean vfsMode = true;
+        boolean modeChosenOnCommandLine = false;
         String singleCommand = null;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             switch (arg) {
-                case "--gui", "-g" -> guiMode = true;
-                case "--cli", "-c" -> guiMode = false;
-                case "--vfs" -> vfsMode = true;
-                case "--local" -> vfsMode = false;
+                case "--vfs" -> {
+                    vfsMode = true;
+                    modeChosenOnCommandLine = true;
+                }
+                case "--local" -> {
+                    vfsMode = false;
+                    modeChosenOnCommandLine = true;
+                }
                 case "--exec", "-e" -> {
                     if (i + 1 < args.length) {
                         singleCommand = args[++i];
@@ -38,39 +41,42 @@ public class Main {
             }
         }
 
-        FileSystem fs = vfsMode ? new VirtualFileSystem(true) : new LocalFileSystem();
+        // Interactive sessions pick up where the last one ended. A flag on the command line always wins,
+        // and a one-off --exec command is never affected by saved state.
+        boolean interactive = singleCommand == null;
+        if (interactive && !modeChosenOnCommandLine) {
+            vfsMode = !"local".equals(SettingsDao.get(SettingsDao.MODE));
+        }
 
+        FileSystem fs = TrackedFileSystem.wrap(vfsMode ? new VirtualFileSystem(true) : new LocalFileSystem());
+        if (interactive) {
+            restoreLastDirectory(fs);
+        }
+
+        Shell shell = new Shell(fs, System.out, System.err);
         if (singleCommand != null) {
-            Shell shell = new Shell(fs, System.out, System.err);
             shell.executeLine(singleCommand);
             return;
         }
-
-        if (guiMode) {
-            if (GraphicsEnvironment.isHeadless()) {
-                System.err.println("Error: Graphical environment not available in headless mode. Falling back to CLI.");
-                launchCli(fs);
-            } else {
-                System.out.println("Launching AFPFS Graphical User Interface (Swing)...");
-                FileManagerGUI.launch(fs);
-            }
-        } else {
-            launchCli(fs);
-        }
-    }
-
-    private static void launchCli(FileSystem fs) {
-        Shell shell = new Shell(fs, System.out, System.err);
         shell.start(System.in);
     }
 
+    private static void restoreLastDirectory(FileSystem fs) {
+        String saved = SettingsDao.get(SettingsDao.LAST_DIR_PREFIX + TrackedFileSystem.modeOf(fs));
+        if (saved != null) {
+            try {
+                fs.changeDirectory(saved);
+            } catch (Exception ignored) {
+                // the folder no longer exists; stay in the default one
+            }
+        }
+    }
+
     private static void printUsage() {
-        System.out.println("AFPFS - Advanced File Processing File System");
+        System.out.println("AFPFS - Advanced File Processing File System (CLI)");
         System.out.println("Usage: java com.filesystem.Main [options]");
         System.out.println();
         System.out.println("Options:");
-        System.out.println("  --cli, -c           Run in interactive terminal/shell mode (default)");
-        System.out.println("  --gui, -g           Launch Swing GUI File Explorer");
         System.out.println("  --vfs               Start in Virtual File System mode (default)");
         System.out.println("  --local             Start in Local Host OS File System mode");
         System.out.println("  --exec, -e <cmd>    Execute a single command and exit");

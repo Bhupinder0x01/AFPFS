@@ -2,51 +2,61 @@ package com.filesystem.cli;
 
 import com.filesystem.core.FileSystem;
 import com.filesystem.core.FileSystemException;
-import com.filesystem.core.TrashAware;
-import com.filesystem.core.TrashBin;
+import com.filesystem.db.AuditContext;
+import com.filesystem.db.Database;
+import com.filesystem.db.LogDao;
+import com.filesystem.db.SettingsDao;
+import com.filesystem.db.TrackedFileSystem;
 import com.filesystem.vfs.VirtualFileSystem;
 
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Scanner;
+import java.util.Set;
 
 public class Shell {
     private FileSystem fileSystem;
     private final CommandRegistry registry;
     private final PrintStream out;
     private final PrintStream err;
+    private final CapturingPrintStream commandErr;
     private final CommandContext context;
+
+    /** Commands whose first non-option argument is a path worth recording in the log. */
+    private static final Set<String> PATH_COMMANDS = Set.of(
+            "cd", "ls", "mkdir", "touch", "cat", "write", "rm", "cp", "mv", "tree", "stat", "du",
+            "versions", "restore");
+    /** Commands that act on the current folder when no path is given. */
+    private static final Set<String> CURRENT_DIR_COMMANDS = Set.of("ls", "tree", "du");
+
+    private boolean persistSession;
+    private String lastSavedMode;
+    private final Map<String, String> lastSavedDirs = new HashMap<>();
 
     public Shell() {
         this(new VirtualFileSystem(true), System.out, System.err);
     }
 
     public Shell(FileSystem initialFileSystem, PrintStream out, PrintStream err) {
-        this.fileSystem = initialFileSystem;
+        this.fileSystem = TrackedFileSystem.wrap(initialFileSystem);
         this.registry = new CommandRegistry();
         this.out = out;
         this.err = err;
-
-        // Adopt the backend's own trash ledger so the shell, the mode switch, and the
-        // commands all read and write the same one.
-        TrashBin trashBin = initialFileSystem instanceof TrashAware aware
-                ? aware.getTrashBin()
-                : new TrashBin();
-
+        this.commandErr = new CapturingPrintStream(err);
         this.context = new CommandContext(
                 this.fileSystem,
-                fs -> this.fileSystem = fs,
+                fs -> this.fileSystem = TrackedFileSystem.wrap(fs),
                 out,
-                err,
-                trashBin,
-                new AliasTable(),
-                new CommandHistory()
+                commandErr
         );
     }
 
     public void start(InputStream in) {
+        persistSession = true; // remember the mode and current folder only for interactive sessions
         printBanner();
         Scanner scanner = new Scanner(in);
 
@@ -68,36 +78,6 @@ public class Shell {
             return;
         }
 
-        String raw = line.trim();
-
-        String expanded = context.getAliases().expand(raw);
-        if (!expanded.equals(raw)) {
-            out.println("(alias) " + expanded);
-        }
-
-        // History recall: a line whose first token is !! / !<number> / !-<back> / !<text>
-        // replays a stored command. Lookups happen before anything is added, and the
-        // resolved command is what gets recorded, so chained recalls always resolve.
-        String recallToken = firstToken(expanded);
-        if (isRecallToken(recallToken)) {
-            String recalled = context.getHistory().recall(recallToken);
-            if (recalled == null) {
-                err.println("No matching command for: " + recallToken);
-                return;
-            }
-            String remainder = expanded.substring(recallToken.length()).trim();
-            String replayed = remainder.isEmpty() ? recalled : recalled + " " + remainder;
-            out.println("Replayed: " + replayed);
-            context.getHistory().add(replayed);
-            dispatch(replayed);
-            return;
-        }
-
-        context.getHistory().add(raw);
-        dispatch(expanded);
-    }
-
-    private void dispatch(String line) {
         List<String> tokens = parseTokens(line);
         if (tokens.isEmpty()) {
             return;
@@ -109,49 +89,107 @@ public class Shell {
         Command cmd = registry.get(commandName);
         if (cmd == null) {
             err.println("Unknown command: '" + commandName + "'. Type 'help' to see available commands.");
+            record(commandName.toUpperCase(), null, false, "Unknown command");
             return;
         }
 
-        try {
+        // work out what to log before the command runs (a relative path means "relative to where I was")
+        String mode = TrackedFileSystem.modeOf(fileSystem);
+        String loggedPath = pathForLog(cmd, args);
+        String loggedMessage = messageForLog(cmd, args);
+
+        context.clearLogDetails();
+        commandErr.reset();
+        boolean ok = true;
+        String failure = null;
+
+        try (AuditContext.Scope ignored = AuditContext.cli()) {
             cmd.execute(args, context);
         } catch (FileSystemException e) {
             err.println("Error: " + e.getMessage());
+            ok = false;
+            failure = e.getMessage();
         } catch (Exception e) {
             err.println("Execution failure: " + e.getMessage());
+            ok = false;
+            failure = e.getMessage();
+        }
+
+        // some commands report a problem by printing it instead of throwing
+        if (ok && commandErr.firstLine() != null) {
+            ok = false;
+            failure = commandErr.firstLine();
+        }
+
+        if (!cmd.getName().equals("log")) { // looking at the log must not add to it
+            String action = context.getLogAction() != null ? context.getLogAction() : cmd.getName().toUpperCase();
+            String path = context.getLogAction() != null ? context.getLogPath() : loggedPath;
+            String message = ok
+                    ? (context.getLogAction() != null ? context.getLogMessage() : loggedMessage)
+                    : failure;
+            record(action, path, ok, message, mode);
+        }
+
+        if (persistSession) {
+            saveSessionState();
         }
     }
 
-    private static String firstToken(String line) {
-        int i = 0;
-        while (i < line.length() && Character.isWhitespace(line.charAt(i))) {
-            i++;
-        }
-        int start = i;
-        while (i < line.length() && !Character.isWhitespace(line.charAt(i))) {
-            i++;
-        }
-        return i > start ? line.substring(start, i) : null;
+    private void record(String action, String path, boolean ok, String message) {
+        record(action, path, ok, message, TrackedFileSystem.modeOf(fileSystem));
     }
 
-    /**
-     * `!!`, `!<number>`, `!-<back>` and `!<text>` are recalls. A bare `!` is not, so a
-     * quoted argument like `grep "!TODO" notes.txt` is unaffected: it is never the
-     * first token of a line.
-     */
-    private static boolean isRecallToken(String token) {
-        if (token == null || token.length() < 2 || token.charAt(0) != '!') {
-            return false;
+    private void record(String action, String path, boolean ok, String message, String mode) {
+        if (Database.isAvailable()) {
+            LogDao.add(mode, "CLI", action, path, ok, message);
         }
-        String rest = token.substring(1);
-        if (rest.equals("!")) {
-            return true;
+    }
+
+    private String pathForLog(Command cmd, String[] args) {
+        if (!PATH_COMMANDS.contains(cmd.getName())) {
+            return null;
         }
-        char c = rest.charAt(0);
-        return Character.isDigit(c) || c == '-' || Character.isLetter(c);
+        for (String arg : args) {
+            if (!arg.startsWith("-")) {
+                return fileSystem.resolvePath(arg);
+            }
+        }
+        return CURRENT_DIR_COMMANDS.contains(cmd.getName()) ? fileSystem.getCurrentDirectory() : null;
+    }
+
+    /** For cp and mv: record where the item went. */
+    private String messageForLog(Command cmd, String[] args) {
+        if (!cmd.getName().equals("cp") && !cmd.getName().equals("mv")) {
+            return null;
+        }
+        List<String> paths = new ArrayList<>();
+        for (String arg : args) {
+            if (!arg.startsWith("-")) {
+                paths.add(arg);
+            }
+        }
+        return paths.size() >= 2 ? "-> " + fileSystem.resolvePath(paths.get(1)) : null;
+    }
+
+    /** Remembers the storage mode and current folder so the next start can pick up where this one ended. */
+    private void saveSessionState() {
+        if (!Database.isAvailable()) {
+            return;
+        }
+        String mode = TrackedFileSystem.modeOf(fileSystem);
+        if (!mode.equals(lastSavedMode)) {
+            SettingsDao.set(SettingsDao.MODE, mode);
+            lastSavedMode = mode;
+        }
+        String dir = fileSystem.getCurrentDirectory();
+        if (!dir.equals(lastSavedDirs.get(mode))) {
+            SettingsDao.set(SettingsDao.LAST_DIR_PREFIX + mode, dir);
+            lastSavedDirs.put(mode, dir);
+        }
     }
 
     private void printPrompt() {
-        String modeTag = fileSystem instanceof VirtualFileSystem ? "VFS" : "LOCAL";
+        String modeTag = TrackedFileSystem.unwrap(fileSystem) instanceof VirtualFileSystem ? "VFS" : "LOCAL";
         out.printf("[AFPFS:%s] %s> ", modeTag, fileSystem.getCurrentDirectory());
         out.flush();
     }
@@ -182,15 +220,8 @@ public class Shell {
                 continue;
             }
 
-            // Inside single quotes everything is literal, backslashes included. That is
-            // what makes `grep -E '\s+class'` reach the command intact; before this, the
-            // escape was consumed here and the pattern arrived as `s+class`.
             if (c == '\\') {
-                if (inSingleQuotes) {
-                    current.append(c);
-                } else {
-                    escapeNext = true;
-                }
+                escapeNext = true;
                 continue;
             }
 

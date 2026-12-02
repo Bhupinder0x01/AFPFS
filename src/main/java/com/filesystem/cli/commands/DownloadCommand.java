@@ -56,5 +56,7 @@ public class DownloadCommand implements Command {
         }
         Files.write(hostDest, data, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
         ctx.getOut().printf("Downloaded %s (%d bytes) -> %s\n", sourcePath, data.length, hostDest.toAbsolutePath());
+        ctx.setLogDetails("EXPORT", ctx.getFileSystem().resolvePath(sourcePath),
+                "to " + hostDest.toAbsolutePath() + " (" + data.length + " bytes)");
     }
 }

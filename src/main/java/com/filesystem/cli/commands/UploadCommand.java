@@ -63,5 +63,7 @@ public class UploadCommand implements Command {
         byte[] data = Files.readAllBytes(hostSource);
         ctx.getFileSystem().writeBytes(destPath, data);
         ctx.getOut().printf("Uploaded '%s' (%d bytes) -> %s\n", hostSource.getFileName(), data.length, destPath);
+        ctx.setLogDetails("IMPORT", ctx.getFileSystem().resolvePath(destPath),
+                "from " + hostSource.toAbsolutePath() + " (" + data.length + " bytes)");
     }
 }

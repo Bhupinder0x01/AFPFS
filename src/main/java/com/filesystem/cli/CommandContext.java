@@ -1,7 +1,6 @@
 package com.filesystem.cli;
 
 import com.filesystem.core.FileSystem;
-import com.filesystem.core.TrashBin;
 
 import java.io.PrintStream;
 import java.util.function.Consumer;
@@ -11,45 +10,20 @@ public class CommandContext {
     private final Consumer<FileSystem> fileSystemUpdater;
     private final PrintStream out;
     private final PrintStream err;
-    private final TrashBin trashBin;
-    private final AliasTable aliases;
-    private final CommandHistory history;
     private boolean running = true;
+    private String logAction;
+    private String logPath;
+    private String logMessage;
 
     public CommandContext(FileSystem fileSystem, Consumer<FileSystem> fileSystemUpdater, PrintStream out, PrintStream err) {
-        this(fileSystem, fileSystemUpdater, out, err, new TrashBin(), new AliasTable(), new CommandHistory());
-    }
-
-    public CommandContext(FileSystem fileSystem, Consumer<FileSystem> fileSystemUpdater,
-                          PrintStream out, PrintStream err, TrashBin trashBin,
-                          AliasTable aliases, CommandHistory history) {
         this.fileSystem = fileSystem;
         this.fileSystemUpdater = fileSystemUpdater;
         this.out = out;
         this.err = err;
-        this.trashBin = trashBin != null ? trashBin : new TrashBin();
-        this.aliases = aliases != null ? aliases : new AliasTable();
-        this.history = history != null ? history : new CommandHistory();
     }
 
     public FileSystem getFileSystem() {
         return fileSystem;
-    }
-
-    /**
-     * The trash ledger survives a mode switch, so items trashed in VFS storage are
-     * still listed while you are in Local storage and can be restored after switching back.
-     */
-    public TrashBin getTrashBin() {
-        return trashBin;
-    }
-
-    public AliasTable getAliases() {
-        return aliases;
-    }
-
-    public CommandHistory getHistory() {
-        return history;
     }
 
     public void setFileSystem(FileSystem fileSystem) {
@@ -73,5 +47,33 @@ public class CommandContext {
 
     public void stopRunning() {
         this.running = false;
+    }
+
+    /**
+     * A command can describe what it did in more detail than its name (e.g. an upload is logged as an
+     * IMPORT with the source file). The shell writes this to the log after the command finishes.
+     */
+    public void setLogDetails(String action, String path, String message) {
+        this.logAction = action;
+        this.logPath = path;
+        this.logMessage = message;
+    }
+
+    public String getLogAction() {
+        return logAction;
+    }
+
+    public String getLogPath() {
+        return logPath;
+    }
+
+    public String getLogMessage() {
+        return logMessage;
+    }
+
+    public void clearLogDetails() {
+        this.logAction = null;
+        this.logPath = null;
+        this.logMessage = null;
     }
 }

@@ -2,6 +2,7 @@ package com.filesystem.cli.commands;
 
 import com.filesystem.cli.Command;
 import com.filesystem.cli.CommandContext;
+import com.filesystem.db.TrackedFileSystem;
 import com.filesystem.local.LocalFileSystem;
 import com.filesystem.vfs.VirtualFileSystem;
 
@@ -31,12 +32,10 @@ public class ModeCommand implements Command {
 
         String targetMode = args[0].toLowerCase();
         if (targetMode.equals("vfs") || targetMode.equals("virtual")) {
-            // Reuse the session's trash ledger so items trashed before the switch
-            // are still listed and restorable after switching back.
-            ctx.setFileSystem(new VirtualFileSystem(true, ctx.getTrashBin()));
+            ctx.setFileSystem(TrackedFileSystem.wrap(new VirtualFileSystem(true)));
             ctx.getOut().println("Switched to AFPFS Virtual Storage (In-Memory).");
         } else if (targetMode.equals("local") || targetMode.equals("host") || targetMode.equals("os")) {
-            ctx.setFileSystem(new LocalFileSystem(null, ctx.getTrashBin()));
+            ctx.setFileSystem(TrackedFileSystem.wrap(new LocalFileSystem()));
             ctx.getOut().println("Switched to AFPFS Local Storage (Host OS).");
         } else {
             ctx.getErr().println("Unknown mode: " + args[0] + " (valid options: 'vfs', 'local')");

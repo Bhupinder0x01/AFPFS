@@ -4,13 +4,8 @@ import com.filesystem.core.*;
 
 import java.util.*;
 
-public class VirtualFileSystem implements FileSystem, TrashAware {
-
-    /** Hidden by design: it starts with '.' so {@code ls} omits it and {@code ls -a} shows it. */
-    public static final String TRASH_DIRECTORY = ".trash";
-
+public class VirtualFileSystem implements FileSystem {
     private final FSDirectory root;
-    private final TrashBin trashBin;
     private FSDirectory currentDirectory;
 
     public VirtualFileSystem() {
@@ -18,15 +13,8 @@ public class VirtualFileSystem implements FileSystem, TrashAware {
     }
 
     public VirtualFileSystem(boolean populateDemoData) {
-        this(populateDemoData, new TrashBin());
-    }
-
-    public VirtualFileSystem(boolean populateDemoData, TrashBin trashBin) {
         this.root = new FSDirectory("", null);
         this.currentDirectory = this.root;
-        // Assigned before setupDemoData(): that call is virtual-dispatch reachable from
-        // the constructor, so every field it touches must already be initialised.
-        this.trashBin = trashBin != null ? trashBin : new TrashBin();
 
         if (populateDemoData) {
             setupDemoData();
@@ -49,7 +37,7 @@ public class VirtualFileSystem implements FileSystem, TrashAware {
             writeFile("/home/user/documents/notes.txt",
                     "- Study OS file systems (FAT32, NTFS, ext4, APFS)\n" +
                     "- Practice Java NIO and OOP file abstractions\n" +
-                    "- Implement CLI and GUI for AFPFS\n",
+                    "- Implement a CLI shell for AFPFS\n",
                     false);
 
             writeFile("/home/user/projects/HelloWorld.java",
@@ -156,13 +144,7 @@ public class VirtualFileSystem implements FileSystem, TrashAware {
                 }
             } else if (child.isDirectory()) {
                 if (i == segments.size() - 1) {
-                    // POSIX: `mkdir -p` on an existing directory succeeds. Without this
-                    // guard, unzip -d and restore both failed on directories they merely
-                    // needed to exist.
-                    if (!createParents) {
-                        throw new FileSystemException("Directory already exists: " + path);
-                    }
-                    return;
+                    throw new FileSystemException("Directory already exists: " + path);
                 }
                 current = (FSDirectory) child;
             } else {
@@ -332,15 +314,8 @@ public class VirtualFileSystem implements FileSystem, TrashAware {
             }
         }
 
-        if (sourceNode.isDirectory()) {
-            if (!recursive) {
-                throw new FileSystemException("Cannot copy directory without recursive flag (-r): " + sourcePath);
-            }
-            // Without this, `cp -r d d` resolves dest to d/d and copies into the tree
-            // it is still walking, recursing forever.
-            if (sourceNode == targetParent || isInside(sourceNode, targetParent)) {
-                throw new FileSystemException("Cannot copy a directory into itself: " + sourcePath);
-            }
+        if (sourceNode.isDirectory() && !recursive) {
+            throw new FileSystemException("Cannot copy directory without recursive flag (-r): " + sourcePath);
         }
 
         copyNodeRecursive(sourceNode, targetParent, targetName);
@@ -379,326 +354,10 @@ public class VirtualFileSystem implements FileSystem, TrashAware {
         }
     }
 
-    /**
-     * A move is a reparent, not a copy-then-delete. The old copy/delete version lost
-     * data whenever source and destination resolved to the same node: the copy
-     * succeeded, then the delete removed the only surviving copy.
-     */
     @Override
     public synchronized void move(String sourcePath, String destPath) throws FileSystemException {
-        if (sourcePath == null || sourcePath.trim().isEmpty()) {
-            throw new FileSystemException("Invalid source path");
-        }
-
-        FSNode sourceNode = resolveNode(sourcePath);
-        if (sourceNode == null) {
-            throw new FileSystemException("Source not found: " + sourcePath);
-        }
-
-        FSDirectory oldParent = sourceNode.getParent();
-        if (oldParent == null) {
-            throw new FileSystemException("Cannot move the root directory");
-        }
-
-        String normDest = normalizePath(resolvePath(destPath));
-        FSNode destNode = resolveNode(normDest);
-
-        FSDirectory newParent;
-        String newName;
-
-        if (destNode == sourceNode) {
-            // `mv a a` is a successful no-op, exactly like POSIX mv.
-            return;
-        }
-
-        if (destNode != null && destNode.isDirectory()) {
-            newParent = (FSDirectory) destNode;
-            newName = sourceNode.getName();
-        } else {
-            List<String> segments = splitPath(normDest);
-            if (segments.isEmpty()) {
-                throw new FileSystemException("Cannot move onto the root directory");
-            }
-            newName = segments.get(segments.size() - 1);
-            List<String> parentSegments = segments.subList(0, segments.size() - 1);
-            newParent = navigateToDirectory(parentSegments);
-            if (newParent == null) {
-                throw new FileSystemException("Destination parent directory not found: " + destPath);
-            }
-        }
-
-        if (sourceNode.isDirectory()
-                && (newParent == sourceNode || isInside(sourceNode, newParent))) {
-            throw new FileSystemException("Cannot move a directory into itself: " + sourcePath);
-        }
-
-        validateSegmentName(newName);
-        if (newParent.getChild(newName) != null) {
-            throw new FileSystemException("Destination already exists: " + normDest);
-        }
-
-        String oldName = sourceNode.getName();
-        if (oldParent == newParent && oldName.equals(newName)) {
-            return;
-        }
-
-        oldParent.removeChild(oldName);
-        try {
-            sourceNode.setName(newName);
-            newParent.addChild(sourceNode);
-        } catch (RuntimeException e) {
-            // Never leave the node orphaned by a failed rename.
-            oldParent.addChild(sourceNode);
-            sourceNode.setName(oldName);
-            throw new FileSystemException("Move failed: " + e.getMessage());
-        }
-    }
-
-    /** True when {@code candidate} sits anywhere below {@code ancestor}. */
-    private static boolean isInside(FSNode ancestor, FSNode candidate) {
-        FSNode current = candidate;
-        while (current != null) {
-            if (current == ancestor) {
-                return true;
-            }
-            current = current.getParent();
-        }
-        return false;
-    }
-
-    private static void validateSegmentName(String name) throws FileSystemException {
-        if (name == null || name.trim().isEmpty()) {
-            throw new FileSystemException("Invalid name: " + name);
-        }
-        if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
-            throw new FileSystemException("Name must not contain a path separator: " + name);
-        }
-        if (name.equals(".") || name.equals("..")) {
-            throw new FileSystemException("Invalid name: " + name);
-        }
-    }
-
-    @Override
-    public String getTrashBackendId() {
-        return TrashBin.VFS_BACKEND;
-    }
-
-    @Override
-    public TrashBin getTrashBin() {
-        return trashBin;
-    }
-
-    @Override
-    public synchronized TrashEntry moveToTrash(String path) throws FileSystemException {
-        if (path == null || path.trim().isEmpty()) {
-            throw new FileSystemException("Invalid path");
-        }
-
-        String normalized = normalizePath(resolvePath(path));
-        if (normalized.equals("/")) {
-            throw new FileSystemException("Cannot trash the root directory");
-        }
-
-        FSNode target = resolveNode(normalized);
-        if (target == null) {
-            throw new FileSystemException("Path not found: " + path);
-        }
-
-        String targetFullPath = target.getFullPath();
-        if (isInside(ensureTrashDirectory(), target) || targetFullPath.equals("/" + TRASH_DIRECTORY)) {
-            throw new FileSystemException("Item is already in the trash: " + path);
-        }
-
-        String currentPath = currentDirectory.getFullPath();
-        if (currentPath.equals(targetFullPath) || currentPath.startsWith(targetFullPath + "/")) {
-            throw new FileSystemException("Cannot trash current working directory or its ancestor: " + path);
-        }
-
-        FSDirectory oldParent = target.getParent();
-        if (oldParent == null) {
-            throw new FileSystemException("Cannot trash the root directory");
-        }
-
-        FSDirectory trash = ensureTrashDirectory();
-        String originalName = target.getName();
-        long size = target.getSize();
-        boolean isDirectory = target.isDirectory();
-        String id = trashBin.nextId(TrashBin.VFS_BACKEND);
-        String trashName = uniqueTrashName(trash, originalName, id);
-
-        oldParent.removeChild(originalName);
-        try {
-            target.setName(trashName);
-            trash.addChild(target);
-        } catch (RuntimeException e) {
-            oldParent.addChild(target);
-            target.setName(originalName);
-            throw new FileSystemException("Failed to trash item: " + e.getMessage());
-        }
-
-        TrashEntry entry = new TrashEntry(id, originalName, targetFullPath, trashName,
-                isDirectory, size, System.currentTimeMillis());
-        trashBin.add(entry);
-        return entry;
-    }
-
-    @Override
-    public synchronized String restore(String trashId, String targetPath) throws FileSystemException {
-        TrashEntry entry = trashBin.get(trashId);
-        if (entry == null) {
-            throw new FileSystemException("No trash entry with id: " + trashId);
-        }
-        if (!entry.getId().startsWith(TrashBin.VFS_BACKEND + "#")) {
-            throw new FileSystemException("Trash entry " + trashId + " belongs to "
-                    + entry.getId().split("#")[0] + " storage. Switch mode to restore it.");
-        }
-
-        FSDirectory trash = ensureTrashDirectory();
-        FSNode node = trash.getChild(entry.getTrashName());
-        if (node == null) {
-            trashBin.remove(trashId);
-            throw new FileSystemException("Trashed payload no longer exists: " + trashId);
-        }
-
-        String restoreName;
-        String restoreDirPath;
-
-        if (targetPath == null || targetPath.trim().isEmpty()) {
-            restoreName = entry.getOriginalName();
-            restoreDirPath = parentPathOf(entry.getOriginalPath());
-        } else {
-            String normalizedDest = normalizePath(resolvePath(targetPath));
-            FSNode destNode = resolveNode(normalizedDest);
-            if (destNode != null && destNode.isDirectory()) {
-                restoreName = entry.getOriginalName();
-                restoreDirPath = normalizedDest;
-            } else {
-                List<String> segments = splitPath(normalizedDest);
-                if (segments.isEmpty()) {
-                    throw new FileSystemException("Cannot restore onto the root directory");
-                }
-                restoreName = segments.get(segments.size() - 1);
-                restoreDirPath = "/" + String.join("/", segments.subList(0, segments.size() - 1));
-            }
-        }
-
-        validateSegmentName(restoreName);
-
-        FSNode restoreDir = resolveNode(restoreDirPath);
-        if (restoreDir == null) {
-            // The original directory was deleted after the item was trashed; recreate it.
-            makeDirectory(restoreDirPath, true);
-            restoreDir = resolveNode(restoreDirPath);
-        }
-        if (!(restoreDir instanceof FSDirectory dir)) {
-            throw new FileSystemException("Restore target is not a directory: " + restoreDirPath);
-        }
-        if (isInside(node, dir)) {
-            throw new FileSystemException("Cannot restore a directory inside itself");
-        }
-
-        FSNode clash = dir.getChild(restoreName);
-        if (clash != null) {
-            throw new TrashBin.CollisionException(
-                    "Cannot restore: name already exists at " + clash.getFullPath()
-                            + ". Restore with a new name using --as <name>.",
-                    suggestFreeName(dir, restoreName));
-        }
-
-        String payloadName = node.getName();
-        trash.removeChild(payloadName);
-        try {
-            node.setName(restoreName);
-            dir.addChild(node);
-        } catch (RuntimeException e) {
-            trash.removeChild(payloadName);
-            node.setName(payloadName);
-            trash.addChild(node);
-            throw new FileSystemException("Restore failed: " + e.getMessage());
-        }
-
-        trashBin.remove(trashId);
-        return node.getFullPath();
-    }
-
-    @Override
-    public synchronized void purgeEntry(String trashId) throws FileSystemException {
-        TrashEntry entry = trashBin.get(trashId);
-        if (entry == null) {
-            throw new FileSystemException("No trash entry with id: " + trashId);
-        }
-        if (!entry.getId().startsWith(TrashBin.VFS_BACKEND + "#")) {
-            throw new FileSystemException("Trash entry " + trashId + " belongs to "
-                    + entry.getId().split("#")[0] + " storage. Switch mode to purge it.");
-        }
-
-        FSDirectory trash = ensureTrashDirectory();
-        FSNode node = trash.getChild(entry.getTrashName());
-        if (node != null) {
-            trash.removeChild(entry.getTrashName());
-        }
-        trashBin.remove(trashId);
-    }
-
-    @Override
-    public synchronized int purgeAll() throws FileSystemException {
-        FSDirectory trash = ensureTrashDirectory();
-        // Each ledger entry corresponds to exactly one payload, so counting both would
-        // report twice the real number of purged items. The ledger is the user-facing
-        // count; payload leftovers (entries evicted from the ledger earlier) go quietly.
-        int purged = trashBin.removeBackend(TrashBin.VFS_BACKEND);
-        for (FSNode child : trash.getChildren()) {
-            trash.removeChild(child.getName());
-        }
-        return purged;
-    }
-
-    private FSDirectory ensureTrashDirectory() throws FileSystemException {
-        FSNode existing = root.getChild(TRASH_DIRECTORY);
-        if (existing instanceof FSDirectory dir) {
-            return dir;
-        }
-        if (existing != null) {
-            throw new FileSystemException("/" + TRASH_DIRECTORY + " exists but is a file, not a directory");
-        }
-        FSDirectory trash = new FSDirectory(TRASH_DIRECTORY, root);
-        root.addChild(trash);
-        return trash;
-    }
-
-    /**
-     * Trash names must be unique or two items with the same name would overwrite each
-     * other and only one could ever be restored.
-     */
-    private static String uniqueTrashName(FSDirectory trash, String originalName, String id) {
-        if (!trash.hasChild(originalName)) {
-            return originalName;
-        }
-        String suffix = id.replace('#', '_');
-        String candidate = originalName + "__" + suffix;
-        int extra = 1;
-        while (trash.hasChild(candidate)) {
-            candidate = originalName + "_" + extra++ + "__" + suffix;
-        }
-        return candidate;
-    }
-
-    private static String suggestFreeName(FSDirectory dir, String name) {
-        int dot = name.lastIndexOf('.');
-        String base = dot > 0 ? name.substring(0, dot) : name;
-        String ext = dot > 0 ? name.substring(dot) : "";
-        for (int i = 1; i < 1000; i++) {
-            String candidate = base + "_restored" + (i == 1 ? "" : i) + ext;
-            if (!dir.hasChild(candidate)) {
-                return candidate;
-            }
-        }
-        return null;
-    }
-
-    private static String parentPathOf(String fullPath) {
-        int lastSlash = fullPath.lastIndexOf('/');
-        return lastSlash <= 0 ? "/" : fullPath.substring(0, lastSlash);
+        copy(sourcePath, destPath, true);
+        delete(sourcePath, true);
     }
 
     @Override

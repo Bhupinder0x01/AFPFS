@@ -3,6 +3,7 @@ package com.filesystem.cli.commands;
 import com.filesystem.cli.Command;
 import com.filesystem.cli.CommandContext;
 import com.filesystem.core.FSNodeInfo;
+import com.filesystem.db.SettingsDao;
 
 import java.util.List;
 
@@ -29,7 +30,8 @@ public class LsCommand implements Command {
 
     @Override
     public void execute(String[] args, CommandContext ctx) throws Exception {
-        boolean showHidden = false;
+        // 'config show_hidden true' makes hidden files show without -a
+        boolean showHidden = SettingsDao.getBoolean(SettingsDao.SHOW_HIDDEN, false);
         boolean longFormat = false;
         String path = null;
 

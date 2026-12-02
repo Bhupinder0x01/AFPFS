@@ -9,13 +9,12 @@ public abstract class FSNode {
     private boolean hidden;
 
     public FSNode(String name, FSDirectory parent) {
-        // The virtual root is the only node allowed an empty name; it has no parent.
-        this.name = parent == null ? (name == null ? "" : name) : validateName(name);
+        this.name = name;
         this.parent = parent;
         this.createdAt = System.currentTimeMillis();
         this.modifiedAt = this.createdAt;
         this.readOnly = false;
-        this.hidden = this.name.startsWith(".");
+        this.hidden = name.startsWith(".");
     }
 
     public String getName() {
@@ -23,30 +22,9 @@ public abstract class FSNode {
     }
 
     public void setName(String name) {
-        this.name = validateName(name);
-        this.hidden = this.name.startsWith(".");
+        this.name = name;
+        this.hidden = name.startsWith(".");
         this.modifiedAt = System.currentTimeMillis();
-    }
-
-    /**
-     * A node name is a single path segment. Without this guard a name containing a
-     * separator would corrupt {@link #getFullPath()} and the parent's child lookup key.
-     */
-    private static String validateName(String name) {
-        if (name == null) {
-            throw new IllegalArgumentException("Node name must not be null");
-        }
-        String trimmed = name.trim();
-        if (trimmed.isEmpty()) {
-            throw new IllegalArgumentException("Node name must not be empty");
-        }
-        if (trimmed.indexOf('/') >= 0 || trimmed.indexOf('\\') >= 0) {
-            throw new IllegalArgumentException("Node name must not contain a path separator: " + name);
-        }
-        if (trimmed.equals(".")) {
-            throw new IllegalArgumentException("Node name must not be '.': " + name);
-        }
-        return trimmed;
     }
 
     public FSDirectory getParent() {

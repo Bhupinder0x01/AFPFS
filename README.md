@@ -2,6 +2,9 @@
 
 AFPFS is a file system manager written in pure Java 21 with no external dependencies. It has an interactive command-line shell and a Swing graphical file explorer, and works on two storage backends.
 
+![AFPFS Preview](https://i.postimg.cc/zGgNxPWf/Gemini-Generated-Image-x6ugqmx6ugqmx6ug.png)
+
+
 ## Features
 
 - **Virtual Storage (VFS):** an in-memory file system with directories, files, permissions, sizes and timestamps. Nothing touches your computer, and data is lost on exit.

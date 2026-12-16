@@ -6,8 +6,7 @@ and a **MySQL database accessed through JDBC** that keeps an activity log, file 
 bin and remembered settings.
 
 <p align="center">
-  <img src="https://ik.imagekit.io/nyhyv56axt/AFPFS_%20Advanced%20File%20Processing%20System.png
-" alt="AlgoTrade — Algorithmic Crypto Trading Dashboard" width="100%" />
+  <img src="https://ik.imagekit.io/nyhyv56axt/AFPFS_%20Advanced%20File%20Processing%20System.png" alt="AFPFS IMG" width="100%" />
 </p>
 
 - Every command, with how it works, and the demo script: **[COMMANDS.md](COMMANDS.md)**
